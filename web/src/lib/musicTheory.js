@@ -156,41 +156,60 @@ export function buildMajorScaleRouteMidi(tonicMidi, semitones) {
   return buildMajorScaleRouteSemitones(semitones).map((offset) => tonicMidi + offset);
 }
 
+// Below this diff, the direct octave-folded reading is trusted as-is (no
+// harmonic second-guessing) so genuinely off-pitch singing isn't reinterpreted.
+const HARMONIC_CORRECTION_TRUST_DIRECT_CENTS = 150;
+// A subharmonic candidate must land this close to the target to be treated
+// as a corrected fundamental (vs. a coincidental near-match).
+const HARMONIC_CORRECTION_MAX_CANDIDATE_CENTS = 50;
+// ...and must be meaningfully better than the direct reading, not just closer.
+const HARMONIC_CORRECTION_MIN_IMPROVEMENT_CENTS = 200;
+
 /**
- * Normalizes detected pitch by testing harmonic subharmonics, then selects
- * the candidate closest to target MIDI in the appropriate octave.
- * Handles cases where low fundamentals are misread as harmonics.
+ * Normalizes detected pitch for comparison against a target MIDI note.
+ * Mostly just folds the detected pitch into the octave nearest the target.
+ * If the direct reading is far off, also checks whether a common harmonic
+ * subdivision (e.g. a misread 3rd harmonic) would land much closer to the
+ * target — only then is the detected pitch treated as a harmonic misread.
+ * This avoids "correcting" genuinely off-pitch singing into a false match.
  */
 export function normalizeDetectedMidiForTarget(detectedMidi, detectedHz, targetMidi) {
   if (!Number.isFinite(targetMidi)) return detectedMidi;
+  if (!Number.isFinite(detectedMidi)) return detectedMidi;
 
-  const candidates = [];
-  if (Number.isFinite(detectedMidi)) {
-    candidates.push(detectedMidi);
+  const direct = nearestMidiByOctave(detectedMidi, targetMidi);
+  const directDiffCents = Math.abs(direct - targetMidi) * 100;
+
+  if (directDiffCents <= HARMONIC_CORRECTION_TRUST_DIRECT_CENTS) {
+    return direct;
   }
+
+  if (!(Number.isFinite(detectedHz) && detectedHz > 0)) {
+    return direct;
+  }
+
+  let best = direct;
+  let bestDiffCents = directDiffCents;
 
   // Low fundamentals can be misread as harmonics. Try common subharmonics.
-  if (Number.isFinite(detectedHz) && detectedHz > 0) {
-    const harmonicDivisors = [2, 3, 4];
-    harmonicDivisors.forEach((divisor) => {
-      const correctedMidi = frequencyToMidi(detectedHz / divisor);
-      if (Number.isFinite(correctedMidi)) {
-        candidates.push(correctedMidi);
-      }
-    });
-  }
+  const harmonicDivisors = [2, 3, 4];
+  harmonicDivisors.forEach((divisor) => {
+    const correctedMidi = frequencyToMidi(detectedHz / divisor);
+    if (!Number.isFinite(correctedMidi)) return;
 
-  if (!candidates.length) return detectedMidi;
+    const normalized = nearestMidiByOctave(correctedMidi, targetMidi);
+    const diffCents = Math.abs(normalized - targetMidi) * 100;
+    const improvementCents = directDiffCents - diffCents;
 
-  let best = nearestMidiByOctave(candidates[0], targetMidi);
-  let bestDiff = Math.abs(best - targetMidi);
-  for (let index = 1; index < candidates.length; index += 1) {
-    const normalized = nearestMidiByOctave(candidates[index], targetMidi);
-    const diff = Math.abs(normalized - targetMidi);
-    if (diff < bestDiff) {
+    if (
+      diffCents <= HARMONIC_CORRECTION_MAX_CANDIDATE_CENTS
+      && improvementCents >= HARMONIC_CORRECTION_MIN_IMPROVEMENT_CENTS
+      && diffCents < bestDiffCents
+    ) {
       best = normalized;
-      bestDiff = diff;
+      bestDiffCents = diffCents;
     }
-  }
+  });
+
   return best;
 }

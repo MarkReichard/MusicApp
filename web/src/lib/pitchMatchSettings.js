@@ -12,9 +12,11 @@ const DEFAULTS = {
   enforceDelayViolation: true,
   spacedRepetitionEnabled: true,
   retryMissedUntilCorrect: false,
+  octaveOffset: 0,
 };
 
 const VALID_INSTRUMENTS = new Set(INSTRUMENT_OPTIONS.map((option) => option.value));
+const VALID_OCTAVE_OFFSETS = new Set([-2, -1, 0, 1, 2]);
 
 function load() {
   try {
@@ -61,6 +63,9 @@ export function loadPitchMatchSettings() {
     retryMissedUntilCorrect: typeof stored.retryMissedUntilCorrect === 'boolean'
       ? stored.retryMissedUntilCorrect
       : DEFAULTS.retryMissedUntilCorrect,
+    octaveOffset: VALID_OCTAVE_OFFSETS.has(Number(stored.octaveOffset))
+      ? Number(stored.octaveOffset)
+      : DEFAULTS.octaveOffset,
   };
 }
 

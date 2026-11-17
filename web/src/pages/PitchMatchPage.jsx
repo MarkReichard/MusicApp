@@ -214,19 +214,41 @@ function shuffleArray(arr) {
   return a;
 }
 
-function buildExercise(selectedKey, noteCount, minMidi, maxMidi, memory, spacedRepetitionEnabled) {
+function buildExercise(selectedKey, noteCount, minMidi, maxMidi, memory, spacedRepetitionEnabled, octaveOffset = 0) {
   const candidates = generateDiatonicCandidates(selectedKey, minMidi, maxMidi);
   if (candidates.length === 0) return [];
+
+  let exercise;
   if (spacedRepetitionEnabled) {
-    return buildSpacedRepetitionExercise(selectedKey, candidates, noteCount, memory);
+    exercise = buildSpacedRepetitionExercise(selectedKey, candidates, noteCount, memory);
+  } else {
+    const shuffled = shuffleArray(candidates);
+    // Allow repeats if noteCount > candidates.length
+    exercise = [];
+    for (let i = 0; i < noteCount; i++) {
+      exercise.push(shuffled[i % shuffled.length]);
+    }
   }
-  const shuffled = shuffleArray(candidates);
-  // Allow repeats if noteCount > candidates.length
-  const exercise = [];
-  for (let i = 0; i < noteCount; i++) {
-    exercise.push(shuffled[i % shuffled.length]);
-  }
-  return exercise;
+
+  // Bake the octave offset into the played/compared pitch while keeping
+  // baseMidi (the in-range candidate) for spaced-repetition memory lookups.
+  const shiftSemitones = octaveOffset * SEMITONES_PER_OCTAVE;
+  return exercise.map((note) => {
+    const shiftedMidi = Math.max(0, Math.min(127, note.midi + shiftSemitones));
+    return { ...note, baseMidi: note.midi, midi: shiftedMidi, noteLabel: midiToNoteLabel(shiftedMidi) };
+  });
+}
+
+// Octave offsets that keep every candidate note within the valid MIDI range.
+function getValidOctaveOffsets(selectedKey, minMidi, maxMidi) {
+  const candidates = generateDiatonicCandidates(selectedKey, minMidi, maxMidi);
+  return [-2, -1, 0, 1, 2].filter((offset) => {
+    const shiftSemitones = offset * SEMITONES_PER_OCTAVE;
+    return candidates.every((note) => {
+      const shifted = note.midi + shiftSemitones;
+      return shifted >= 0 && shifted <= 127;
+    });
+  });
 }
 
 // ── Component ──────────────────────────────────────────────────────────────────
@@ -246,6 +268,7 @@ export function PitchMatchPage() {
   const [enforceDelayViolation, setEnforceDelayViolation] = useState(savedPitchMatch.enforceDelayViolation);
   const [spacedRepetitionEnabled, setSpacedRepetitionEnabled] = useState(savedPitchMatch.spacedRepetitionEnabled);
   const [retryMissedUntilCorrect, setRetryMissedUntilCorrect] = useState(savedPitchMatch.retryMissedUntilCorrect);
+  const [octaveOffset, setOctaveOffset]       = useState(savedPitchMatch.octaveOffset);
   const [memory, setMemory]                   = useState(() => loadPitchMatchMemory());
   const [exercise, setExercise]               = useState([]);
   const [noteIndex, setNoteIndex]             = useState(0);
@@ -282,6 +305,18 @@ export function PitchMatchPage() {
   const minMidi    = hasPitchRange ? pitchRange.minMidi : 48; // C3 default
   const maxMidi    = hasPitchRange ? pitchRange.maxMidi : 72; // C5 default
   const targetNote = exercise[noteIndex] ?? null;
+
+  const validOctaveOffsets = useMemo(
+    () => getValidOctaveOffsets(selectedKey, minMidi, maxMidi),
+    [selectedKey, minMidi, maxMidi],
+  );
+
+  // Fall back to 0 if a stored/previously-valid offset no longer fits the range.
+  useEffect(() => {
+    if (!validOctaveOffsets.includes(octaveOffset)) {
+      setOctaveOffset(0);
+    }
+  }, [validOctaveOffsets, octaveOffset]);
 
   const clearDelayCountdown = useCallback(() => {
     if (delayCountdownIntervalRef.current) {
@@ -462,7 +497,7 @@ export function PitchMatchPage() {
         return updated;
       });
 
-      const itemId = getPitchMatchItemId(selectedKey, currentTarget.midi);
+      const itemId = getPitchMatchItemId(selectedKey, currentTarget.baseMidi ?? currentTarget.midi);
       setMemory((previousMemory) => recordPitchMatchResult(previousMemory, itemId, wasCorrect));
     }
 
@@ -516,7 +551,7 @@ export function PitchMatchPage() {
         scheduleListeningStart(delayMs);
       }
     }, FEEDBACK_LINGER_MS);
-  }, [noteIndex, exercise, toneDurationS, toleranceCents, selectedKey, retryMissedUntilCorrect, stopCurrentRecording, clearCenteringCountdown, clearDelayCountdown, scheduleListeningStart]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [noteIndex, exercise, toneDurationS, toleranceCents, selectedKey, retryMissedUntilCorrect, octaveOffset, stopCurrentRecording, clearCenteringCountdown, clearDelayCountdown, scheduleListeningStart]); // eslint-disable-line react-hooks/exhaustive-deps
 
   function startTimeout() {
     clearTimeout(timeoutRef.current);
@@ -537,7 +572,7 @@ export function PitchMatchPage() {
     wrongHoldRef.current  = 0;
     strikeRef.current     = 0;
     setStrikes(0);
-    const ex = buildExercise(selectedKey, noteCount, minMidi, maxMidi, memory, spacedRepetitionEnabled);
+    const ex = buildExercise(selectedKey, noteCount, minMidi, maxMidi, memory, spacedRepetitionEnabled, octaveOffset);
     setExercise(ex);
     setNoteIndex(0);
     setScore({ correct: 0, total: 0 });
@@ -724,8 +759,8 @@ export function PitchMatchPage() {
 
   // ── Persist settings on change ──────────────────────────────────────────────
   useEffect(() => {
-    savePitchMatchSettings({ selectedKey, selectedInstrument, noteCount, toleranceCents, toneDurationS, singDelayS, enforceDelayViolation, spacedRepetitionEnabled, retryMissedUntilCorrect });
-  }, [selectedKey, selectedInstrument, noteCount, toleranceCents, toneDurationS, singDelayS, enforceDelayViolation, spacedRepetitionEnabled, retryMissedUntilCorrect]);
+    savePitchMatchSettings({ selectedKey, selectedInstrument, noteCount, toleranceCents, toneDurationS, singDelayS, enforceDelayViolation, spacedRepetitionEnabled, retryMissedUntilCorrect, octaveOffset });
+  }, [selectedKey, selectedInstrument, noteCount, toleranceCents, toneDurationS, singDelayS, enforceDelayViolation, spacedRepetitionEnabled, retryMissedUntilCorrect, octaveOffset]);
 
   // ── Persist spaced repetition memory on change ──────────────────────────────
   useEffect(() => {
@@ -939,6 +974,22 @@ export function PitchMatchPage() {
               disabled={phase !== 'setup' && phase !== 'done'}
             />
             {' '}Retry missed notes
+          </label>
+
+          <label className="pitch-match-label">
+            {'Octave offset '}
+            <select
+              value={octaveOffset}
+              onChange={(e) => setOctaveOffset(Number(e.target.value))}
+              className="pitch-match-select"
+              disabled={phase !== 'setup' && phase !== 'done'}
+            >
+              {[-2, -1, 0, 1, 2].map((shift) => (
+                <option key={shift} value={shift} disabled={!validOctaveOffsets.includes(shift)}>
+                  {shift === 0 ? 'Normal' : shift > 0 ? `+${shift} octave` : `${shift} octave`}
+                </option>
+              ))}
+            </select>
           </label>
 
           <span className="pitch-match-memory-stats">
