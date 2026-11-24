@@ -88,6 +88,11 @@ export function SingTrainerV2Page() {
   const sectionMeasures = sections[sectionIndex]?.measures ?? null;
   const [chordModeEnabled, setChordModeEnabled] = useState(true);
   const [melodyEnabled, setMelodyEnabled] = useState(true);
+  const [autoAdvanceEnabled, setAutoAdvanceEnabled] = useState(false);
+  // Mirrors sectionIndex but updates synchronously, so the recursive auto-advance
+  // chain (which keeps calling functions captured at an earlier render) always
+  // reads the true current section instead of a value frozen at that render.
+  const sectionIndexRef = useRef(0);
   const [session, setSession] = useState(null);
   const { start: startChords, stop: stopChords } = useChordPlayer();
   const [barResults, setBarResults] = useState({});
@@ -170,10 +175,11 @@ export function SingTrainerV2Page() {
 
   function setSection(nextIndex) {
     const clamped = Math.max(0, Math.min(sections.length - 1, nextIndex));
-    if (clamped === sectionIndex) {
+    if (clamped === sectionIndexRef.current) {
       return;
     }
 
+    sectionIndexRef.current = clamped;
     setSectionIndex(clamped);
     setIndex(0);
     setCorrectIndices([]);
@@ -186,10 +192,11 @@ export function SingTrainerV2Page() {
 
   function prepareSectionForAutoplay(nextIndex) {
     const clamped = Math.max(0, Math.min(sections.length - 1, nextIndex));
-    if (clamped === sectionIndex) {
+    if (clamped === sectionIndexRef.current) {
       return;
     }
 
+    sectionIndexRef.current = clamped;
     setSectionIndex(clamped);
     setIndex(0);
     setCorrectIndices([]);
@@ -223,8 +230,8 @@ export function SingTrainerV2Page() {
   }
 
   function handleAdvanceToNextSection() {
-    const nextIndex = Math.min(sectionIndex + 1, sections.length - 1);
-    if (nextIndex === sectionIndex) {
+    const nextIndex = Math.min(sectionIndexRef.current + 1, sections.length - 1);
+    if (nextIndex === sectionIndexRef.current) {
       return;
     }
 
@@ -449,6 +456,10 @@ export function SingTrainerV2Page() {
       playbackRef.current.noteStops = [];
       if (playbackRef.current.runId === runId) {
         setIsPlayingTarget(false);
+        // Only a completion that wasn't interrupted (runId still matches) should auto-advance.
+        if (autoAdvanceEnabled && sectionIndexRef.current < sections.length - 1) {
+          handleAdvanceToNextSection();
+        }
       }
     }
   }
@@ -473,6 +484,7 @@ export function SingTrainerV2Page() {
 
     setIndex(0);
     setCorrectIndices([]);
+    sectionIndexRef.current = 0;
     setSectionIndex(0);
     setSession(null);
     setBarResults({});
@@ -663,14 +675,24 @@ export function SingTrainerV2Page() {
               ♩ Chords {chordModeEnabled ? 'On' : 'Off'}
             </button>
           )}
+          {sections.length > 1 ? (
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12, color: '#64748b' }}>
+              <input
+                type="checkbox"
+                checked={autoAdvanceEnabled}
+                onChange={(e) => setAutoAdvanceEnabled(e.target.checked)}
+              />
+              {' '}Sing whole song
+            </label>
+          ) : null}
           <div style={{ display: 'flex', alignItems: 'center', gap: 4, background: '#1e293b', borderRadius: 8, padding: '2px 8px' }}>
             <span style={{ fontSize: 11, color: '#64748b', marginRight: 2 }}>Measures</span>
             <button type="button" className="button secondary" style={{ padding: '2px 8px', fontSize: 13 }}
-              onClick={() => { setMeasureWindowSize((w) => Math.max(1, w - 1)); setSectionIndex(0); }}
+              onClick={() => { setMeasureWindowSize((w) => Math.max(1, w - 1)); sectionIndexRef.current = 0; setSectionIndex(0); }}
               disabled={measureWindowSize <= 1} title="Fewer measures per section">−</button>
             <span style={{ minWidth: 18, textAlign: 'center', fontSize: 13 }}>{measureWindowSize}</span>
             <button type="button" className="button secondary" style={{ padding: '2px 8px', fontSize: 13 }}
-              onClick={() => { setMeasureWindowSize((w) => Math.min(8, w + 1)); setSectionIndex(0); }}
+              onClick={() => { setMeasureWindowSize((w) => Math.min(8, w + 1)); sectionIndexRef.current = 0; setSectionIndex(0); }}
               disabled={measureWindowSize >= 8} title="More measures per section">+</button>
           </div>
           <button
