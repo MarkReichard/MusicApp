@@ -10,7 +10,7 @@ import { SingInputGraphV2 } from '../components/trainer/SingInputGraphV2';
 import { KaraokeOverlay } from '../components/trainer/KaraokeOverlay';
 import { SingTrainingOptionsSection } from '../components/trainer/SingTrainingOptionsSection';
 import { DetectorLogDebugControls } from '../components/trainer/DetectorLogDebugControls';
-import { useChordPlayer } from '../lib/useChordPlayer';
+import { buildBeatEvents, NOTE_DURATION_RATIO } from '../lib/useChordPlayer';
 import {
   tonicMidiFromKeyOctave,
   midiToFrequencyHz,
@@ -20,7 +20,6 @@ import {
   TRIAD_INTERVALS,
   beatSecondsFromTempo,
   NOTE_DURATION_SCALE,
-  MIN_NOTE_DURATION_SECONDS,
   AUDIO_START_OFFSET_SECONDS,
   NOTE_GAP_SECONDS,
   PLAYBACK_BUFFER_MS,
@@ -35,6 +34,8 @@ import { buildSections, buildSingTimeline, evaluateBarMatch, applyBarEvaluation,
 import { schedulePianoNote, loadInstrument, getPianoAudioContext } from '../lib/pianoSynth';
 
 const SING_GUIDE_NOTE_GAIN = 0.08 * MASTER_VOLUME;
+const AUDIO_LOOKAHEAD_SEC = 3;
+const AUDIO_PUMP_INTERVAL_MS = 250;
 
 export function SingTrainerV2Page() {
   const { lessonId } = useParams();
@@ -84,17 +85,25 @@ export function SingTrainerV2Page() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const [measureWindowSize, setMeasureWindowSize] = useState(4);
-  const sections = useMemo(() => buildSections(lesson, measureWindowSize), [lesson, measureWindowSize]);
+  const [singWholeSong, setSingWholeSong] = useState(false);
+  const totalMeasureCount = lesson?.measures?.length ?? 0;
+  // Sections sliced at the user-chosen page size, used only to decide whether
+  // paging controls (prev/next, measure stepper) are relevant for this lesson.
+  const pagedSections = useMemo(() => buildSections(lesson, measureWindowSize), [lesson, measureWindowSize]);
+  const canPageSections = pagedSections.length > 1;
+  // When "sing whole song" is on, treat the entire lesson as a single section
+  // (equivalent to setting the measure count to the total measure count) so the
+  // exercise plays through without interrupting to page to the next section.
+  const effectiveWindowSize = singWholeSong && totalMeasureCount > 0 ? totalMeasureCount : measureWindowSize;
+  const sections = useMemo(() => buildSections(lesson, effectiveWindowSize), [lesson, effectiveWindowSize]);
   const sectionMeasures = sections[sectionIndex]?.measures ?? null;
   const [chordModeEnabled, setChordModeEnabled] = useState(true);
   const [melodyEnabled, setMelodyEnabled] = useState(true);
-  const [autoAdvanceEnabled, setAutoAdvanceEnabled] = useState(false);
-  // Mirrors sectionIndex but updates synchronously, so the recursive auto-advance
-  // chain (which keeps calling functions captured at an earlier render) always
-  // reads the true current section instead of a value frozen at that render.
+  // Mirrors sectionIndex but updates synchronously, so async playback callbacks
+  // (which keep calling functions captured at an earlier render) always read the
+  // true current section instead of a value frozen at that render.
   const sectionIndexRef = useRef(0);
   const [session, setSession] = useState(null);
-  const { start: startChords, stop: stopChords } = useChordPlayer();
   const [barResults, setBarResults] = useState({});
   const [barMissReasons, setBarMissReasons] = useState({});
   const evaluatedBarsRef = useRef(new Set());
@@ -102,6 +111,7 @@ export function SingTrainerV2Page() {
   const playbackRef = useRef({
     runId: 0,
     timeoutId: null,
+    pumpId: null,
     resolveWait: null,
     noteStops: [],
   });
@@ -134,34 +144,29 @@ export function SingTrainerV2Page() {
       });
     });
   }, [activeNotes, totalMidiShift]);
+  // Each pitch sample only needs adjusting once, when it first shows up, so
+  // results are cached per sample instead of rebuilding the whole history
+  // every time a new sample arrives.
+  const scoringCacheRef = useRef({ session: null, entries: new WeakMap() });
   const scoringHistory = useMemo(() => {
     if (!session?.expectedBars?.length || !Number.isFinite(session.startMs)) {
       return history;
     }
 
+    if (scoringCacheRef.current.session !== session) {
+      scoringCacheRef.current = { session, entries: new WeakMap() };
+    }
+    const cache = scoringCacheRef.current.entries;
+
     return history.map((entry) => {
-      if (!Number.isFinite(entry?.timeMs) || !Number.isFinite(entry?.midi)) {
-        return entry;
+      const cached = cache.get(entry);
+      if (cached) {
+        return cached;
       }
 
-      const relativeSec = (entry.timeMs - session.startMs) / 1000;
-      const referenceMidi = getReferenceMidiForTime(relativeSec, session.expectedBars);
-      if (!Number.isFinite(referenceMidi)) {
-        // Outside any note window (rest) — suppress the point so mis-detected
-        // harmonics or noise between notes don't pollute the graph.
-        return { ...entry, midi: null, pitchHz: null, voiced: false };
-      }
-
-      const normalizedMidi = nearestMidiByOctave(entry.midi, referenceMidi);
-      if (!Number.isFinite(normalizedMidi) || normalizedMidi === entry.midi) {
-        return entry;
-      }
-
-      return {
-        ...entry,
-        midi: normalizedMidi,
-        pitchHz: midiToFrequencyHz(normalizedMidi),
-      };
+      const adjusted = adjustEntryToExpectedBars(entry, session);
+      cache.set(entry, adjusted);
+      return adjusted;
     });
   }, [history, session]);
 
@@ -268,13 +273,14 @@ export function SingTrainerV2Page() {
       globalThis.clearTimeout(playback.timeoutId);
       playback.timeoutId = null;
     }
+    globalThis.clearInterval(playback.pumpId);
+    playback.pumpId = null;
     if (typeof playback.resolveWait === 'function') {
       playback.resolveWait();
       playback.resolveWait = null;
     }
 
     setIsPlayingTarget(false);
-    stopChords();
   }
 
   async function handlePlayCadence() {
@@ -335,7 +341,8 @@ export function SingTrainerV2Page() {
       singOctave,
       selectedKey,
       playTonicCadence,
-      hearExerciseFirst,
+      // Listening to the entire song first would mean minutes of waiting.
+      hearExerciseFirst: hearExerciseFirst && !singWholeSong,
       gracePeriodPercent,
       countdownBeats: SING_COUNTDOWN_BEATS,
     });
@@ -348,97 +355,86 @@ export function SingTrainerV2Page() {
       : timeline.expectedBars;
 
     const beatSeconds = beatSecondsFromTempo(tempoBpm);
-    const effectiveBeatS = NOTE_DURATION_SCALE * beatSeconds + NOTE_GAP_SECONDS;
     const chordStartSec = timeline.singStartSec + beatSeconds * SING_COUNTDOWN_BEATS;
 
-    const startMs = performance.now() + 30;
+    setIsPlayingTarget(true);
+    const context = getPianoAudioContext();
+    // Resume BEFORE anchoring the clock below — resuming a suspended context
+    // can take a while (especially the very first time), and reading
+    // context.currentTime before that completes would anchor the audio
+    // later than the visual timeline, making the graph look "ahead".
+    await context.resume().catch(() => undefined);
+
+    // Single shared anchor: every bar's startSec (from buildSingTimeline) is
+    // relative to this same instant. Playback uses audioBaseSec, the graph
+    // and scoring use wallBaseMs — one clock pair, read back-to-back, so
+    // they can't drift apart like two independently-walked counters could.
+    const audioBaseSec = context.currentTime;
+    const wallBaseMs = performance.now();
+
     evaluatedBarsRef.current = new Set();
     setIndex(0);
     setCorrectIndices([]);
     setBarResults({});
     setBarMissReasons({});
     setSession({
-      startMs,
+      startMs: wallBaseMs,
       singStartSec: timeline.singStartSec,
       stopScrollSec: timeline.stopScrollSec,
       playedBars: timeline.playedBars,
       expectedBars,
       chordMeasures: (chordModeEnabled && isSong && playbackMeasures?.length) ? transposeChordMeasures(playbackMeasures, keySemitoneShift) : null,
       chordStartSec,
-      chordBeatSec: effectiveBeatS,
+      chordBeatSec: beatSeconds,
     });
 
-    setIsPlayingTarget(true);
-    const context = getPianoAudioContext();
-    await context.resume().catch(() => undefined);
-
     try {
-      let startAt = context.currentTime + AUDIO_START_OFFSET_SECONDS;
-
-      if (chordModeEnabled && isSong && playbackMeasures?.length) {
-        // Align chord beat 1 with the first note the user sings.
-        // singStartSec accounts for cadence + hear-exercise lead-in;
-        // SING_COUNTDOWN_BEATS puts chord player exactly on beat 1 of measure 1.
-        // effectiveBeatS matches the guide melody's compressed note duration.
-        const effectiveBpm = 60 / effectiveBeatS;
-        startChords(playbackMeasures, effectiveBpm, totalMidiShift, false, chordStartSec);
+      // Everything that should sound, as plain {time, note} data relative to the
+      // shared anchor. Cadence and "preview" notes come straight from
+      // buildSingTimeline; chords use the same beat grid as the guide melody.
+      const events = [];
+      for (const bar of timeline.playedBars) {
+        if (bar.kind === 'cadence') {
+          events.push({ atSec: bar.startSec, midi: bar.midi, durSec: bar.endSec - bar.startSec, gain: CADENCE_CHORD_GAIN });
+        } else if (bar.kind === 'preview' && melodyEnabled && Number.isFinite(promptNotes[bar.index]?.midi)) {
+          events.push({ atSec: bar.startSec, midi: promptNotes[bar.index].midi, durSec: bar.endSec - bar.startSec, gain: TARGET_NOTE_GAIN });
+        }
       }
-
-      if (playTonicCadence) {
-        const tonicMidi = tonicMidiFromKeyOctave(selectedKey, singOctave);
-        CADENCE_CHORD_OFFSETS.forEach((offset) => {
-          const chordRoot = tonicMidi + offset;
-          TRIAD_INTERVALS.forEach((triadOffset) => {
-            const stopNote = schedulePianoNote(context, midiToFrequencyHz(chordRoot + triadOffset), startAt, beatSeconds, CADENCE_CHORD_GAIN);
-            if (typeof stopNote === 'function') {
-              playbackRef.current.noteStops.push(stopNote);
-            }
-          });
-          startAt += beatSeconds;
-        });
-        startAt += NOTE_GAP_SECONDS * 2;
-      }
-
-      if (hearExerciseFirst && melodyEnabled) {
-        for (const note of promptNotes) {
-          const beats = Number.isFinite(note.durationBeats) ? note.durationBeats : 1;
-          const noteDurationSeconds = Math.max(MIN_NOTE_DURATION_SECONDS, beatSeconds * beats * NOTE_DURATION_SCALE);
-          if (note?.type === 'rest' || !Number.isFinite(note?.midi)) {
-            startAt += noteDurationSeconds + NOTE_GAP_SECONDS;
-            continue;
+      if (melodyEnabled) {
+        for (const bar of timeline.expectedBars) {
+          if (Number.isFinite(promptNotes[bar.index]?.midi)) {
+            events.push({ atSec: bar.startSec, midi: promptNotes[bar.index].midi, durSec: bar.noteEndSec - bar.startSec, gain: SING_GUIDE_NOTE_GAIN });
           }
-          const stopNote = schedulePianoNote(context, midiToFrequencyHz(note.midi), startAt, noteDurationSeconds, TARGET_NOTE_GAIN);
+        }
+      }
+      if (chordModeEnabled && isSong && playbackMeasures?.length) {
+        for (const beat of buildBeatEvents(playbackMeasures, totalMidiShift)) {
+          const atSec = chordStartSec + beat.beatIndex * beatSeconds;
+          const durSec = beat.durationS ?? beatSeconds * NOTE_DURATION_RATIO;
+          beat.midiNotes.forEach((midi) => events.push({ atSec, midi, durSec, gain: beat.gain }));
+        }
+      }
+      events.sort((a, b) => a.atSec - b.atSec);
+
+      // Only hand the next few seconds to Web Audio at a time, so a whole song
+      // never has thousands of pending notes sitting in the audio graph.
+      let nextEvent = 0;
+      const pumpAudio = () => {
+        const horizonSec = context.currentTime + AUDIO_LOOKAHEAD_SEC;
+        while (nextEvent < events.length && audioBaseSec + events[nextEvent].atSec <= horizonSec) {
+          const e = events[nextEvent++];
+          const stopNote = schedulePianoNote(context, midiToFrequencyHz(e.midi), audioBaseSec + e.atSec, e.durSec, e.gain);
           if (typeof stopNote === 'function') {
             playbackRef.current.noteStops.push(stopNote);
           }
-          startAt += noteDurationSeconds + NOTE_GAP_SECONDS;
         }
-      } else if (hearExerciseFirst) {
-        // advance cursor without scheduling notes
-        for (const note of promptNotes) {
-          const beats = Number.isFinite(note.durationBeats) ? note.durationBeats : 1;
-          startAt += Math.max(MIN_NOTE_DURATION_SECONDS, beatSeconds * beats * NOTE_DURATION_SCALE) + NOTE_GAP_SECONDS;
-        }
-      }
+      };
+      pumpAudio();
+      playbackRef.current.pumpId = globalThis.setInterval(pumpAudio, AUDIO_PUMP_INTERVAL_MS);
 
-      let guideAt = startAt + beatSeconds * SING_COUNTDOWN_BEATS;
-      for (const note of promptNotes) {
-        const beats = Number.isFinite(note.durationBeats) ? note.durationBeats : 1;
-        const noteDurationSeconds = Math.max(MIN_NOTE_DURATION_SECONDS, beatSeconds * beats * NOTE_DURATION_SCALE);
-        if (note?.type === 'rest' || !Number.isFinite(note?.midi)) {
-          guideAt += noteDurationSeconds + NOTE_GAP_SECONDS;
-          continue;
-        }
-        if (melodyEnabled) {
-          const stopGuideNote = schedulePianoNote(context, midiToFrequencyHz(note.midi), guideAt, noteDurationSeconds, SING_GUIDE_NOTE_GAIN);
-          if (typeof stopGuideNote === 'function') {
-            playbackRef.current.noteStops.push(stopGuideNote);
-          }
-        }
-        guideAt += noteDurationSeconds + NOTE_GAP_SECONDS;
-      }
-
-      const totalDurationMs = Math.ceil((guideAt - context.currentTime) * 1000) + PLAYBACK_BUFFER_MS;
+      const lastExpectedBar = timeline.expectedBars.at(-1);
+      const lastEndSec = lastExpectedBar ? lastExpectedBar.noteEndSec : timeline.singStartSec;
+      const totalDurationMs = Math.ceil((audioBaseSec + lastEndSec - context.currentTime) * 1000) + PLAYBACK_BUFFER_MS;
       await new Promise((resolve) => {
         playbackRef.current.resolveWait = resolve;
         playbackRef.current.timeoutId = globalThis.setTimeout(() => {
@@ -452,14 +448,14 @@ export function SingTrainerV2Page() {
         globalThis.clearTimeout(playbackRef.current.timeoutId);
         playbackRef.current.timeoutId = null;
       }
+      if (playbackRef.current.runId === runId) {
+        globalThis.clearInterval(playbackRef.current.pumpId);
+        playbackRef.current.pumpId = null;
+      }
       playbackRef.current.resolveWait = null;
       playbackRef.current.noteStops = [];
       if (playbackRef.current.runId === runId) {
         setIsPlayingTarget(false);
-        // Only a completion that wasn't interrupted (runId still matches) should auto-advance.
-        if (autoAdvanceEnabled && sectionIndexRef.current < sections.length - 1) {
-          handleAdvanceToNextSection();
-        }
       }
     }
   }
@@ -604,7 +600,7 @@ export function SingTrainerV2Page() {
             <span>Detected note: </span>
             <strong>{current.note}</strong>
           </div>
-          {sections.length > 1 ? (
+          {canPageSections && !singWholeSong ? (
             <small>{`Measures ${sectionIndex * measureWindowSize + 1}–${Math.min((sectionIndex + 1) * measureWindowSize, lesson.measures.length)} of ${lesson.measures.length} · Key ${selectedKey}`}</small>
           ) : <span className="sing-title-spacer" />}
         </div>
@@ -675,16 +671,25 @@ export function SingTrainerV2Page() {
               ♩ Chords {chordModeEnabled ? 'On' : 'Off'}
             </button>
           )}
-          {sections.length > 1 ? (
-            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12, color: '#64748b' }}>
+          {canPageSections ? (
+            <label
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12, color: '#64748b' }}
+              title="Sing the entire song in one continuous pass instead of paging through sections"
+            >
               <input
                 type="checkbox"
-                checked={autoAdvanceEnabled}
-                onChange={(e) => setAutoAdvanceEnabled(e.target.checked)}
+                checked={singWholeSong}
+                onChange={(e) => {
+                  const next = e.target.checked;
+                  setSingWholeSong(next);
+                  sectionIndexRef.current = 0;
+                  setSectionIndex(0);
+                }}
               />
               {' '}Sing whole song
             </label>
           ) : null}
+          {!singWholeSong ? (
           <div style={{ display: 'flex', alignItems: 'center', gap: 4, background: '#1e293b', borderRadius: 8, padding: '2px 8px' }}>
             <span style={{ fontSize: 11, color: '#64748b', marginRight: 2 }}>Measures</span>
             <button type="button" className="button secondary" style={{ padding: '2px 8px', fontSize: 13 }}
@@ -695,6 +700,7 @@ export function SingTrainerV2Page() {
               onClick={() => { setMeasureWindowSize((w) => Math.min(8, w + 1)); sectionIndexRef.current = 0; setSectionIndex(0); }}
               disabled={measureWindowSize >= 8} title="More measures per section">+</button>
           </div>
+          ) : null}
           <button
             type="button"
             className="button secondary"
@@ -709,7 +715,7 @@ export function SingTrainerV2Page() {
           >
             Restart
           </button>
-          {sections.length > 1 ? (
+          {canPageSections && !singWholeSong ? (
             <button
               type="button"
               className="button secondary"
@@ -740,7 +746,7 @@ export function SingTrainerV2Page() {
           >
             ▶
           </button>
-          {sections.length > 1 ? (
+          {canPageSections && !singWholeSong ? (
             <button
               type="button"
               className="button secondary"
@@ -778,28 +784,30 @@ export function SingTrainerV2Page() {
           <h3>Input</h3>
           <div className="input-progress">
             <span className="progress-text">{progress}</span>
-            <div className="progress-dots" aria-label="Sequence progress">
-              {activeNotes.map((note, noteIndex) => {
-                const isCurrent = noteIndex === index;
-                const isCorrect = correctIndices.includes(noteIndex);
-                const shiftedMidi = note.midi + totalMidiShift;
-                const noteOctave = Math.floor(shiftedMidi / SEMITONES_PER_OCTAVE) - 1;
-                const tonicMidi = tonicMidiFromKeyOctave(selectedKey, singOctave);
-                const relativeSemitones = shiftedMidi - tonicMidi;
-                const computedSolfege = solfegeForChromaticOffset(relativeSemitones);
-                const label = computedSolfege
-                  ? `${computedSolfege}${noteOctave}`
-                  : midiToNoteLabel(shiftedMidi);
-                return (
-                  <span
-                    key={note.id ?? `${note.midi}-${noteIndex}`}
-                    className={`note-chip ${isCurrent ? 'current' : ''} ${isCorrect ? 'correct' : 'pending'}`}
-                  >
-                    {isCorrect ? label : '_'}
-                  </span>
-                );
-              })}
-            </div>
+            {!singWholeSong ? (
+              <div className="progress-dots" aria-label="Sequence progress">
+                {activeNotes.map((note, noteIndex) => {
+                  const isCurrent = noteIndex === index;
+                  const isCorrect = correctIndices.includes(noteIndex);
+                  const shiftedMidi = note.midi + totalMidiShift;
+                  const noteOctave = Math.floor(shiftedMidi / SEMITONES_PER_OCTAVE) - 1;
+                  const tonicMidi = tonicMidiFromKeyOctave(selectedKey, singOctave);
+                  const relativeSemitones = shiftedMidi - tonicMidi;
+                  const computedSolfege = solfegeForChromaticOffset(relativeSemitones);
+                  const label = computedSolfege
+                    ? `${computedSolfege}${noteOctave}`
+                    : midiToNoteLabel(shiftedMidi);
+                  return (
+                    <span
+                      key={note.id ?? `${note.midi}-${noteIndex}`}
+                      className={`note-chip ${isCurrent ? 'current' : ''} ${isCorrect ? 'correct' : 'pending'}`}
+                    >
+                      {isCorrect ? label : '_'}
+                    </span>
+                  );
+                })}
+              </div>
+            ) : null}
           </div>
         </div>
 
@@ -830,19 +838,54 @@ export function SingTrainerV2Page() {
   );
 }
 
+function adjustEntryToExpectedBars(entry, session) {
+  if (!Number.isFinite(entry?.timeMs) || !Number.isFinite(entry?.midi)) {
+    return entry;
+  }
+
+  const relativeSec = (entry.timeMs - session.startMs) / 1000;
+  const referenceMidi = getReferenceMidiForTime(relativeSec, session.expectedBars);
+  if (!Number.isFinite(referenceMidi)) {
+    // Outside any note window (rest) — suppress the point so mis-detected
+    // harmonics or noise between notes don't pollute the graph.
+    return { ...entry, midi: null, pitchHz: null, voiced: false };
+  }
+
+  const normalizedMidi = nearestMidiByOctave(entry.midi, referenceMidi);
+  if (!Number.isFinite(normalizedMidi) || normalizedMidi === entry.midi) {
+    return entry;
+  }
+
+  return {
+    ...entry,
+    midi: normalizedMidi,
+    pitchHz: midiToFrequencyHz(normalizedMidi),
+  };
+}
+
+const REFERENCE_WINDOW_PAD_SEC = 0.25;
+
+// expectedBars are in time order, so binary-search for the first bar whose
+// padded window hasn't ended yet instead of scanning them all.
 function getReferenceMidiForTime(relativeSec, expectedBars) {
   if (!Number.isFinite(relativeSec) || !Array.isArray(expectedBars) || !expectedBars.length) {
     return null;
   }
 
-  for (const bar of expectedBars) {
-    if (!Number.isFinite(bar?.midi) || !Number.isFinite(bar?.startSec) || !Number.isFinite(bar?.endSec)) {
-      continue;
-    }
-    if (relativeSec >= (bar.startSec - 0.25) && relativeSec <= (bar.endSec + 0.25)) {
-      return bar.midi;
+  let low = 0;
+  let high = expectedBars.length;
+  while (low < high) {
+    const mid = (low + high) >> 1;
+    if (expectedBars[mid].endSec + REFERENCE_WINDOW_PAD_SEC < relativeSec) {
+      low = mid + 1;
+    } else {
+      high = mid;
     }
   }
 
+  const bar = expectedBars[low];
+  if (bar && relativeSec >= bar.startSec - REFERENCE_WINDOW_PAD_SEC) {
+    return bar.midi;
+  }
   return null;
 }

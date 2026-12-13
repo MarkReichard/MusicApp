@@ -37,7 +37,9 @@ export function buildSections(lesson, windowSize = 4) {
   const result = [];
   for (let i = 0; i < measures.length; i += windowSize) {
     const windowMeasures = measures.slice(i, i + windowSize);
-    const notes = windowMeasures.flatMap((m) => m.notes ?? []);
+    // Tag each note with the measure it came from so downstream displays (e.g.
+    // KaraokeOverlay) can show only the lyrics for measures currently in view.
+    const notes = windowMeasures.flatMap((m) => (m.notes ?? []).map((note) => ({ ...note, measureIndex: m.index })));
     if (notes.length === 0) continue;
     const startIdx = windowMeasures[0].index;
     const endIdx = windowMeasures.at(-1).index;
@@ -52,6 +54,12 @@ export function buildSections(lesson, windowSize = 4) {
 
 /**
  * Builds the full audio/visual timeline for a sing-along exercise.
+ * All note/chord timing (for both the actual Web Audio playback and the
+ * on-screen graph/scoring) is computed exactly once here, as seconds
+ * relative to a single t=0. Callers convert to an absolute clock (wall time
+ * for the UI, AudioContext time for playback) by adding ONE shared anchor,
+ * so the two can never drift apart the way two independently-walked
+ * "current time" counters could.
  * Used by SingTrainerV2Page.
  */
 export function buildSingTimeline({ notes, tempoBpm, singOctave, selectedKey, playTonicCadence, hearExerciseFirst, gracePeriodPercent, countdownBeats }) {
@@ -67,6 +75,7 @@ export function buildSingTimeline({ notes, tempoBpm, singOctave, selectedKey, pl
       TRIAD_INTERVALS.forEach((triadOffset, triadIndex) => {
         playedBars.push({
           id: `cadence-${cadenceIndex}-${triadIndex}`,
+          kind: 'cadence',
           startSec: cursor,
           endSec: cursor + beatSeconds,
           midi: chordRoot + triadOffset,
@@ -77,43 +86,57 @@ export function buildSingTimeline({ notes, tempoBpm, singOctave, selectedKey, pl
     cursor += NOTE_GAP_SECONDS * 2;
   }
 
+  // Everything is laid out on one beat grid (start = beats so far * beatSeconds),
+  // so notes, chords and the graph can never drift apart. The gap between notes
+  // comes from NOTE_DURATION_SCALE shortening how long each note sounds.
+  const beatsOf = (note) => (Number.isFinite(note.durationBeats) ? note.durationBeats : 1);
+  const soundSecondsOf = (note) => Math.max(MIN_NOTE_DURATION_SECONDS, beatSeconds * beatsOf(note) * NOTE_DURATION_SCALE);
+  const totalBeats = notes.reduce((sum, note) => sum + beatsOf(note), 0);
+
   if (hearExerciseFirst) {
+    let beatCursor = 0;
     notes.forEach((note, noteIndex) => {
-      const beats = Number.isFinite(note.durationBeats) ? note.durationBeats : 1;
-      const noteDurationSeconds = Math.max(MIN_NOTE_DURATION_SECONDS, beatSeconds * beats * NOTE_DURATION_SCALE);
       if (note.type !== 'rest') {
+        const startSec = cursor + beatCursor * beatSeconds;
         playedBars.push({
           id: `played-${noteIndex}`,
-          startSec: cursor,
-          endSec: cursor + noteDurationSeconds,
+          kind: 'preview',
+          index: noteIndex,
+          startSec,
+          endSec: startSec + soundSecondsOf(note),
           midi: note.midi,
         });
       }
-      cursor += noteDurationSeconds + NOTE_GAP_SECONDS;
+      beatCursor += beatsOf(note);
     });
+    cursor += totalBeats * beatSeconds;
   }
 
   const singStartSec = cursor;
   const expectedStartSec = singStartSec + beatSeconds * countdownBeats;
-  let singCursor = expectedStartSec;
+  const graceRatio = Math.max(0.5, Math.min(1, Number(gracePeriodPercent) / 100));
+  let beatCursor = 0;
 
   notes.forEach((note, noteIndex) => {
-    const beats = Number.isFinite(note.durationBeats) ? note.durationBeats : 1;
-    const noteDurationSeconds = Math.max(MIN_NOTE_DURATION_SECONDS, beatSeconds * beats * NOTE_DURATION_SCALE);
-    const graceRatio = Math.max(0.5, Math.min(1, Number(gracePeriodPercent) / 100));
+    const startSec = expectedStartSec + beatCursor * beatSeconds;
+    const noteDurationSeconds = soundSecondsOf(note);
     const scoreDurationSeconds = noteDurationSeconds * graceRatio;
     if (note.type !== 'rest') {
       expectedBars.push({
         id: `expected-${noteIndex}`,
         index: noteIndex,
-        startSec: singCursor,
-        endSec: singCursor + scoreDurationSeconds,
-        scoreEndSec: singCursor + scoreDurationSeconds,
+        startSec,
+        endSec: startSec + scoreDurationSeconds,
+        scoreEndSec: startSec + scoreDurationSeconds,
+        // Full note duration (unlike the grace-shortened scoring window
+        // above), so guide-melody playback can sustain the note properly.
+        noteEndSec: startSec + noteDurationSeconds,
         midi: note.midi,
         lyric: note.lyric ?? '',
+        measureIndex: note.measureIndex,
       });
     }
-    singCursor += noteDurationSeconds + NOTE_GAP_SECONDS;
+    beatCursor += beatsOf(note);
   });
 
   const lastExpectedEndSec = expectedBars.length

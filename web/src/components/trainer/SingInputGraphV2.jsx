@@ -42,6 +42,7 @@ export function SingInputGraphV2({
   const desiredScrollLeftRef = useRef(0);
   const [timelineEndSec, setTimelineEndSec] = useState(MIN_TIMELINE_SECONDS);
   const [contentWidthPx, setContentWidthPx] = useState(1200);
+  const [viewWidthPx, setViewWidthPx] = useState(1200);
   const [hoverTip, setHoverTip] = useState(null);
   const isDebug = useMemo(() => {
     const params = new URLSearchParams(location.search);
@@ -110,6 +111,20 @@ export function SingInputGraphV2({
     const targetWidth = Math.max(1200, Math.ceil(timelineEndSec * PIXELS_PER_SECOND));
     setContentWidthPx((previous) => (previous === targetWidth ? previous : targetWidth));
   }, [timelineEndSec]);
+
+  // The canvas is only as wide as the visible viewport; the scroll area's
+  // width comes from an empty spacer, so memory doesn't grow with song length.
+  useEffect(() => {
+    const scroller = scrollContainerRef.current;
+    if (!scroller) {
+      return undefined;
+    }
+    const update = () => setViewWidthPx((previous) => (previous === scroller.clientWidth ? previous : scroller.clientWidth || previous));
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(scroller);
+    return () => observer.disconnect();
+  }, []);
 
   const { minMidi, maxMidi } = useMemo(() => {
     const minFromSettings = frequencyToMidi(minFrequencyHz);
@@ -205,6 +220,8 @@ export function SingInputGraphV2({
         context,
         width: rectWidth,
         height: rectHeight,
+        contentWidthPx,
+        scrollLeftPx: scrollContainerRef.current?.scrollLeft ?? 0,
         minMidi,
         maxMidi,
         gridCanvas,
@@ -251,7 +268,7 @@ export function SingInputGraphV2({
 
     frameId = requestAnimationFrame(renderFrame);
     return () => cancelAnimationFrame(frameId);
-  }, [maxMidi, minMidi, sessionStartMs, timelineEndSec]);
+  }, [contentWidthPx, maxMidi, minMidi, sessionStartMs, timelineEndSec]);
 
   function handleCanvasMouseMove(event) {
     const canvas = canvasRef.current;
@@ -261,12 +278,14 @@ export function SingInputGraphV2({
     }
 
     const canvasRect = canvas.getBoundingClientRect();
-    const x = event.clientX - canvasRect.left;
+    // The canvas stays pinned to the viewport, so add the scroll offset to get
+    // the position within the full-width timeline.
+    const x = event.clientX - canvasRect.left + scroller.scrollLeft;
     const y = event.clientY - canvasRect.top;
     const reason = getMissReasonAtPosition({
       x,
       y,
-      canvasWidth: canvas.clientWidth,
+      canvasWidth: contentWidthPx,
       canvasHeight: canvas.clientHeight,
       toleranceCents,
       expectedBars,
@@ -308,18 +327,21 @@ export function SingInputGraphV2({
           scrollbarGutter: 'stable both-edges',
         }}
       >
-        <canvas
-          ref={canvasRef}
-          className="mic-settings-canvas"
-          onMouseMove={handleCanvasMouseMove}
-          onMouseLeave={() => setHoverTip(null)}
-          style={{
-            display: 'block',
-            width: `${contentWidthPx}px`,
-            minWidth: `${contentWidthPx}px`,
-            maxWidth: 'none',
-          }}
-        />
+        <div style={{ width: `${contentWidthPx}px` }}>
+          <canvas
+            ref={canvasRef}
+            className="mic-settings-canvas"
+            onMouseMove={handleCanvasMouseMove}
+            onMouseLeave={() => setHoverTip(null)}
+            style={{
+              display: 'block',
+              position: 'sticky',
+              left: 0,
+              width: `${viewWidthPx}px`,
+              maxWidth: 'none',
+            }}
+          />
+        </div>
       </div>
       {hoverTip ? (
         <div
@@ -442,6 +464,8 @@ function drawTimeline({
   context,
   width,
   height,
+  contentWidthPx,
+  scrollLeftPx,
   minMidi,
   maxMidi,
   gridCanvas,
@@ -466,10 +490,12 @@ function drawTimeline({
     context.fillRect(0, 0, width, height);
   }
 
-  const xStartSec = 0;
-  const xEndSec = Math.max(MIN_TIMELINE_SECONDS, timelineEndSec);
+  // `width` is the viewport; only the time window scrolled into view is drawn.
+  const pxPerSec = contentWidthPx / Math.max(0.001, Math.max(MIN_TIMELINE_SECONDS, timelineEndSec));
+  const xStartSec = scrollLeftPx / pxPerSec;
+  const xEndSec = (scrollLeftPx + width) / pxPerSec;
 
-  const toX = (seconds) => ((seconds - xStartSec) / Math.max(0.001, (xEndSec - xStartSec))) * width;
+  const toX = (seconds) => seconds * pxPerSec - scrollLeftPx;
   const toY = (midi) => {
     const ratio = (midi - minMidi) / Math.max(1, maxMidi - minMidi);
     return height - ratio * height;
@@ -517,7 +543,7 @@ function drawTimeline({
   }
 
   if (chordMeasures?.length && chordBeatSec > 0) {
-    drawChordStrip(context, chordMeasures, { toX, chordStartSec, chordBeatSec, nowSec });
+    drawChordStrip(context, chordMeasures, { toX, viewWidth: width, chordStartSec, chordBeatSec, nowSec });
   }
 
   const nowX = toX(nowSec);
@@ -543,7 +569,7 @@ function chordLabelFor(chord) {
   return `${chord.root}${suffix}`;
 }
 
-function drawChordStrip(context, measures, { toX, chordStartSec, chordBeatSec, nowSec }) {
+function drawChordStrip(context, measures, { toX, viewWidth, chordStartSec, chordBeatSec, nowSec }) {
   const stripY = 0;
   let t = chordStartSec;
 
@@ -553,6 +579,10 @@ function drawChordStrip(context, measures, { toX, chordStartSec, chordBeatSec, n
     const x1 = toX(t);
     const x2 = toX(t + dur);
     const w = x2 - x1;
+    if (x2 < 0 || x1 > viewWidth) {
+      t += dur;
+      continue;
+    }
     const isActive = nowSec >= t && nowSec < t + dur;
 
     // Background

@@ -8,12 +8,15 @@
  * API:
  *   const { start, stop, isPlaying } = useChordPlayer();
  *
-   *   start(measures, tempoBpm, transposeSemitones?, loop?, startDelaySeconds?)
+   *   start(measures, tempoBpm, transposeSemitones?, loop?, startAtSeconds?)
    *     — measures: array of { beats, chords: [{ beat, root, kind }] }
    *     — tempoBpm: number (e.g. 90)
    *     — transposeSemitones: integer (default 0)
    *     — loop: boolean (default true)
-   *     — startDelaySeconds: seconds from now to play beat 1 (default 0.05)
+   *     — startAtSeconds: absolute AudioContext time for beat 1. Pass the
+   *       same anchor used to schedule the rest of the exercise's audio so
+   *       chords stay in sync with it; defaults to "soon" (ctx.currentTime +
+   *       0.05) if omitted.
  *
  *   stop() — stops immediately (no more notes scheduled)
  *   isPlaying — reactive boolean state
@@ -30,7 +33,7 @@ const BOOM_OCTAVE_BASE = 48;   // MIDI C3 — bass register for beat-1 chord
 const CHUCK_OCTAVE_BASE = 60;  // MIDI C4 — mid register for chop
 const BOOM_GAIN = 0.048 * MASTER_VOLUME;
 const CHUCK_GAIN = 0.03 * MASTER_VOLUME;
-const NOTE_DURATION_RATIO = 0.82; // fraction of a beat the note sounds
+export const NOTE_DURATION_RATIO = 0.82; // fraction of a beat the note sounds
 const CHOP_DURATION_S = 0.055;    // very short — gives off-beats a percussive "chop" feel
 
 // ── Chord interval tables ──────────────────────────────────────────────────────
@@ -60,7 +63,7 @@ function chordIntervals(kind) {
  * @param {number} transposeSemitones Semitone shift (positive = up, negative = down)
  * @returns {Array<{ beatIndex: number, midiNotes: number[], gain: number }>}
  */
-function buildBeatEvents(measures, transposeSemitones = 0) {
+export function buildBeatEvents(measures, transposeSemitones = 0) {
   if (!measures?.length) return [];
 
   const events = [];
@@ -206,9 +209,10 @@ export function useChordPlayer() {
    * @param {number}   tempoBpm          Tempo, beats per minute
    * @param {number}   [transposeSemitones=0]  Semitone shift
    * @param {boolean}  [loop=true]       Whether to loop
+   * @param {number}   [startAtSeconds]  Absolute AudioContext time for beat 1
    */
   const start = useCallback(
-    (measures, tempoBpm, transposeSemitones = 0, loop = true, startDelaySeconds = 0.05) => {
+    (measures, tempoBpm, transposeSemitones = 0, loop = true, startAtSeconds) => {
       stop();
       if (!measures?.length) return;
 
@@ -219,6 +223,7 @@ export function useChordPlayer() {
       const beatDuration = beatSecondsFromTempo(tempoBpm);
       const totalBeats = measures.reduce((acc, m) => acc + (m.beats ?? 4), 0);
       const st = s.current;
+      const startAt = Number.isFinite(startAtSeconds) ? startAtSeconds : ctx.currentTime + 0.05;
 
       if (!loop) {
         // Finite, known-length playback — schedule every beat up front in one
@@ -227,7 +232,6 @@ export function useChordPlayer() {
         // silently stall for the rest of a section if the shared AudioContext
         // is ever suspended mid-playback, since nothing ever ticks it forward
         // again until the next section explicitly resumes the context.
-        const startAt = ctx.currentTime + startDelaySeconds;
         const noteDuration = beatDuration * NOTE_DURATION_RATIO;
         st.noteStops = [];
         beatEvents.forEach((ev) => {
@@ -261,7 +265,7 @@ export function useChordPlayer() {
       st.active = true;
       st.beatEvents = beatEvents;
       st.beatDurationS = beatDuration;
-      st.startContextTime = ctx.currentTime + startDelaySeconds;
+      st.startContextTime = startAt;
       st.nextBeatIndex = 0;
       st.totalBeats = totalBeats;
       st.loop = loop;
