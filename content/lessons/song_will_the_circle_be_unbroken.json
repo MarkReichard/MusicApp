@@ -60,7 +60,13 @@
           "lyric": "was"
         }
       ],
-      "chords": []
+      "chords": [
+        {
+          "beat": 1,
+          "root": "D",
+          "kind": "major"
+        }
+      ]
     },
     {
       "index": 1,
@@ -546,7 +552,13 @@
           "lyric": "the"
         }
       ],
-      "chords": []
+      "chords": [
+        {
+          "beat": 1,
+          "root": "D",
+          "kind": "major"
+        }
+      ]
     },
     {
       "index": 17,
@@ -1031,7 +1043,13 @@
           "lyric": "said"
         }
       ],
-      "chords": []
+      "chords": [
+        {
+          "beat": 1,
+          "root": "D",
+          "kind": "major"
+        }
+      ]
     },
     {
       "index": 33,
@@ -1516,7 +1534,13 @@
           "lyric": "the"
         }
       ],
-      "chords": []
+      "chords": [
+        {
+          "beat": 1,
+          "root": "D",
+          "kind": "major"
+        }
+      ]
     },
     {
       "index": 49,
@@ -2001,7 +2025,13 @@
           "lyric": "I"
         }
       ],
-      "chords": []
+      "chords": [
+        {
+          "beat": 1,
+          "root": "D",
+          "kind": "major"
+        }
+      ]
     },
     {
       "index": 65,
@@ -2486,7 +2516,13 @@
           "lyric": "the"
         }
       ],
-      "chords": []
+      "chords": [
+        {
+          "beat": 1,
+          "root": "D",
+          "kind": "major"
+        }
+      ]
     },
     {
       "index": 81,
@@ -2971,7 +3007,13 @@
           "lyric": "went"
         }
       ],
-      "chords": []
+      "chords": [
+        {
+          "beat": 1,
+          "root": "D",
+          "kind": "major"
+        }
+      ]
     },
     {
       "index": 97,
@@ -3457,7 +3499,13 @@
           "lyric": "the"
         }
       ],
-      "chords": []
+      "chords": [
+        {
+          "beat": 1,
+          "root": "D",
+          "kind": "major"
+        }
+      ]
     },
     {
       "index": 113,
@@ -3922,5 +3970,5 @@
     "kind": "preloaded",
     "version": "1.0.0"
   },
-  "updatedAt": "2026-03-07T23:00:00.000Z"
+  "updatedAt": "2026-11-29T21:45:45.988Z"
 }

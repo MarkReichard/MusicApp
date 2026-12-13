@@ -130,6 +130,7 @@ export function useChordPlayer() {
     loop: true,
     loopOffset: 0,      // cumulative beat offset for looping
     timerId: null,
+    noteStops: [],      // stop handles for one-shot (non-looping) playback
   });
 
   const scheduleChunk = useCallback(() => {
@@ -188,6 +189,12 @@ export function useChordPlayer() {
       clearInterval(st.timerId);
       st.timerId = null;
     }
+    if (st.noteStops.length) {
+      st.noteStops.forEach((stopNote) => {
+        try { stopNote(); } catch { /* ignore */ }
+      });
+      st.noteStops = [];
+    }
     st.active = false;
     setIsPlaying(false);
   }, []);
@@ -211,8 +218,46 @@ export function useChordPlayer() {
       const ctx = getPianoAudioContext();
       const beatDuration = beatSecondsFromTempo(tempoBpm);
       const totalBeats = measures.reduce((acc, m) => acc + (m.beats ?? 4), 0);
-
       const st = s.current;
+
+      if (!loop) {
+        // Finite, known-length playback — schedule every beat up front in one
+        // pass (like the melody/cadence notes already do) instead of a live
+        // setInterval + ctx.currentTime lookahead. The lookahead scheduler can
+        // silently stall for the rest of a section if the shared AudioContext
+        // is ever suspended mid-playback, since nothing ever ticks it forward
+        // again until the next section explicitly resumes the context.
+        const startAt = ctx.currentTime + startDelaySeconds;
+        const noteDuration = beatDuration * NOTE_DURATION_RATIO;
+        st.noteStops = [];
+        beatEvents.forEach((ev) => {
+          const eventTime = startAt + ev.beatIndex * beatDuration;
+          const evDuration = ev.durationS ?? noteDuration;
+          ev.midiNotes.forEach((midi) => {
+            const stopNote = schedulePianoNote(ctx, midiToFrequencyHz(midi), eventTime, evDuration, ev.gain);
+            if (typeof stopNote === 'function') {
+              st.noteStops.push(stopNote);
+            }
+          });
+        });
+
+        st.active = true;
+        st.loop = false;
+        setIsPlaying(true);
+
+        const lastEvent = beatEvents[beatEvents.length - 1];
+        const endAt = startAt + lastEvent.beatIndex * beatDuration + noteDuration;
+        const waitMs = Math.max(0, (endAt - ctx.currentTime) * 1000 + 100);
+        globalThis.setTimeout(() => {
+          if (st.active) {
+            st.active = false;
+            setIsPlaying(false);
+          }
+        }, waitMs);
+        return;
+      }
+
+      // Looping accompaniment uses the live lookahead scheduler.
       st.active = true;
       st.beatEvents = beatEvents;
       st.beatDurationS = beatDuration;

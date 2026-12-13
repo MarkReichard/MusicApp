@@ -7,7 +7,7 @@ const MIN_TIMELINE_SECONDS = 12;
 const TIMELINE_RIGHT_PAD_SECONDS = 1;
 export const GRAPH_PIXELS_PER_SECOND = 90;
 const PIXELS_PER_SECOND = GRAPH_PIXELS_PER_SECOND;
-const CHORD_STRIP_H = 22; // canvas pixels reserved at bottom for chord labels
+const CHORD_STRIP_H = 34; // canvas pixels reserved at top for chord labels
 const FOLLOW_CURSOR_RATIO = 0.35;
 const TARGET_FRAME_MS = 33;
 const SCROLL_SMOOTHING_FACTOR = 0.18;
@@ -517,7 +517,7 @@ function drawTimeline({
   }
 
   if (chordMeasures?.length && chordBeatSec > 0) {
-    drawChordStrip(context, chordMeasures, { toX, chordStartSec, chordBeatSec, nowSec, height });
+    drawChordStrip(context, chordMeasures, { toX, chordStartSec, chordBeatSec, nowSec });
   }
 
   const nowX = toX(nowSec);
@@ -543,8 +543,8 @@ function chordLabelFor(chord) {
   return `${chord.root}${suffix}`;
 }
 
-function drawChordStrip(context, measures, { toX, chordStartSec, chordBeatSec, nowSec, height }) {
-  const stripY = height - CHORD_STRIP_H;
+function drawChordStrip(context, measures, { toX, chordStartSec, chordBeatSec, nowSec }) {
+  const stripY = 0;
   let t = chordStartSec;
 
   for (const measure of measures) {
@@ -574,7 +574,7 @@ function drawChordStrip(context, measures, { toX, chordStartSec, chordBeatSec, n
     const label = labels.join(' / ') || '—';
 
     context.fillStyle = isActive ? '#93c5fd' : '#94a3b8';
-    context.font = `bold ${Math.min(12, Math.max(9, w / 5))}px sans-serif`;
+    context.font = `bold ${Math.min(20, Math.max(14, w / 4))}px sans-serif`;
     context.textAlign = 'center';
     context.textBaseline = 'middle';
     // Clip to cell so long labels don't overflow
