@@ -30,6 +30,8 @@ const defaultTrainerOptions = {
   gracePeriodPercent: 95,
   instrument: 'acoustic_grand_piano',
   promptOctaveShift: 0,
+  repeat: false,
+  userPlays: 'melody',
 };
 
 export function getTrainerOptionsForLesson(lesson, storageKey = STORAGE_KEY, rangeRecommendation = null) {
@@ -99,6 +101,8 @@ export function getTrainerOptionsForLesson(lesson, storageKey = STORAGE_KEY, ran
     gracePeriodPercent,
     instrument,
     promptOctaveShift,
+    repeat: stored.repeat === true,
+    userPlays: typeof stored.userPlays === 'string' ? stored.userPlays : defaultTrainerOptions.userPlays,
   };
 }
 

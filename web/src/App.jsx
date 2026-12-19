@@ -4,6 +4,7 @@ import { loadPiano } from './lib/pianoSynth';
 import { LessonsPage } from './pages/LessonsPage';
 import { TrainerPage } from './pages/TrainerPage';
 import { SingTrainerV2Page } from './pages/SingTrainerV2Page';
+import { JamPracticePage } from './pages/JamPracticePage';
 import { PitchLabPage } from './pages/PitchLabPage';
 import { PitchRangePage } from './pages/PitchRangePage';
 import { PitchMatchPage } from './pages/PitchMatchPage';
@@ -29,6 +30,7 @@ export function App() {
         <nav>
           <NavLink to="/" end>Home</NavLink>
           <NavLink to="/lessons">Lessons</NavLink>
+          <NavLink to="/jam">Jam</NavLink>
           <NavLink to="/song-builder">Song Builder</NavLink>
           <NavLink to="/pitch-match">Pitch Match</NavLink>
           <NavLink to="/pitch-stability">Pitch Stability</NavLink>
@@ -49,6 +51,8 @@ export function App() {
           <Route path="/trainer/:lessonId" element={<TrainerPage />} />
           <Route path="/trainer/:lessonId/sing" element={<SingTrainerV2Page />} />
           <Route path="/trainer/:lessonId/sing-v2" element={<SingTrainerV2Page />} />
+          <Route path="/jam" element={<JamPracticePage />} />
+          <Route path="/jam/:lessonId" element={<JamPracticePage />} />
           <Route path="/pitch-lab" element={<PitchLabPage />} />
           <Route path="/pitch-range" element={<PitchRangePage />} />
           <Route path="/pitch-match" element={<PitchMatchPage />} />

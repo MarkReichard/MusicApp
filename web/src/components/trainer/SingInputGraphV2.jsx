@@ -43,6 +43,8 @@ export function SingInputGraphV2({
   const [timelineEndSec, setTimelineEndSec] = useState(MIN_TIMELINE_SECONDS);
   const [contentWidthPx, setContentWidthPx] = useState(1200);
   const [viewWidthPx, setViewWidthPx] = useState(1200);
+  // Bumped when the user scrolls while nothing is playing, so the idle graph repaints.
+  const [idleScrollVersion, setIdleScrollVersion] = useState(0);
   const [hoverTip, setHoverTip] = useState(null);
   const isDebug = useMemo(() => {
     const params = new URLSearchParams(location.search);
@@ -268,7 +270,7 @@ export function SingInputGraphV2({
 
     frameId = requestAnimationFrame(renderFrame);
     return () => cancelAnimationFrame(frameId);
-  }, [contentWidthPx, maxMidi, minMidi, sessionStartMs, timelineEndSec]);
+  }, [contentWidthPx, idleScrollVersion, maxMidi, minMidi, sessionStartMs, timelineEndSec]);
 
   function handleCanvasMouseMove(event) {
     const canvas = canvasRef.current;
@@ -319,6 +321,11 @@ export function SingInputGraphV2({
     <div className="card" style={{ padding: 12, marginTop: 12, maxWidth: '100%', overflow: 'hidden', position: 'relative' }}>
       <div
         ref={scrollContainerRef}
+        onScroll={() => {
+          if (!Number.isFinite(latestRef.current.sessionStartMs)) {
+            setIdleScrollVersion((version) => version + 1);
+          }
+        }}
         style={{
           width: '100%',
           maxWidth: '100%',

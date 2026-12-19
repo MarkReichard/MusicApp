@@ -8,6 +8,7 @@ Web-only React app for lesson practice and pitch tuning.
 - `web/src/pages/LessonsPage.jsx` — lesson library with category accordion
 - `web/src/pages/TrainerPage.jsx` — piano/solfège practice page
 - `web/src/pages/SingTrainerV2Page.jsx` — singing trainer with live pitch graph
+- `web/src/pages/JamPracticePage.jsx` — jam practice: shows the bars and chords and plays the part you aren't playing (melody or chords, optionally alternating each pass and looping)
 - `web/src/pages/SongBuilderPage.jsx` — JSON authoring tool: enter song details + measures (notes & chords) and copy the generated JSON to a lesson file
 - `web/src/pages/PitchMatchPage.jsx` — listen-and-sing pitch matching exercise
 - `web/src/pages/PitchRangePage.jsx` — guided vocal range measurement wizard
@@ -22,6 +23,8 @@ Web-only React app for lesson practice and pitch tuning.
 |---|---|---|---|
 | `/` | Home | ✓ | Landing page with quick-start cards |
 | `/lessons` | Lessons | ✓ | Browse all lesson exercises and launch a trainer |
+| `/jam` | Jam | ✓ | Jam practice: pick a tune, choose what you play, and the app plays the other part |
+| `/jam/:lessonId` | Jam | — | Jam practice for a specific tune |
 | `/song-builder` | Song Builder | ✓ | Build song lesson JSON (enter song details, measures, notes, chords; copy output to a file) |
 | `/pitch-match` | Pitch Match | ✓ | Listen to a diatonic note and sing it back |
 | `/pitch-range` | Vocal Range | ✓ | Measure and save your vocal range |

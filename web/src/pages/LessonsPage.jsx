@@ -132,6 +132,9 @@ export function LessonsPage() {
                       <Link className="button secondary" style={{ fontSize: 12, padding: '5px 12px' }} to={`/trainer/${lesson.id}?mode=piano`}>
                         Piano
                       </Link>
+                      <Link className="button secondary" style={{ fontSize: 12, padding: '5px 12px' }} to={`/jam/${lesson.id}`}>
+                        Jam
+                      </Link>
                       <Link className="button" style={{ fontSize: 12, padding: '5px 12px' }} to={`/trainer/${lesson.id}/sing`}>
                         🎤 Sing
                       </Link>

@@ -223,12 +223,21 @@ export function schedulePianoNote(externalCtx, freq, startAt, durationS, peakGai
 
   if (_piano && typeof _piano.start === 'function') {
     const midi = freqToMidi(freq);
-    const handle = _piano.start({ note: midi, velocity: gainToVelocity(safeGain), time, duration: safeDuration });
-    const stopFn = toStopFunction(handle);
+    let stopFn = () => {};
     const tracked = () => {
       stopFn();
       _activeStops.delete(tracked);
     };
+    // Drop the handle once the note finishes so long or looping playback
+    // doesn't accumulate one per note ever played.
+    const handle = _piano.start({
+      note: midi,
+      velocity: gainToVelocity(safeGain),
+      time,
+      duration: safeDuration,
+      onEnded: () => _activeStops.delete(tracked),
+    });
+    stopFn = toStopFunction(handle);
     _activeStops.add(tracked);
     return tracked;
   }

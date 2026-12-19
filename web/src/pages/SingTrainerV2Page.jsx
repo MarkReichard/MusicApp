@@ -10,7 +10,7 @@ import { SingInputGraphV2 } from '../components/trainer/SingInputGraphV2';
 import { KaraokeOverlay } from '../components/trainer/KaraokeOverlay';
 import { SingTrainingOptionsSection } from '../components/trainer/SingTrainingOptionsSection';
 import { DetectorLogDebugControls } from '../components/trainer/DetectorLogDebugControls';
-import { buildBeatEvents, NOTE_DURATION_RATIO } from '../lib/useChordPlayer';
+import { melodyEvents, chordEvents, startAudioPump } from '../lib/lessonAudio';
 import {
   tonicMidiFromKeyOctave,
   midiToFrequencyHz,
@@ -34,8 +34,6 @@ import { buildSections, buildSingTimeline, evaluateBarMatch, applyBarEvaluation,
 import { schedulePianoNote, loadInstrument, getPianoAudioContext } from '../lib/pianoSynth';
 
 const SING_GUIDE_NOTE_GAIN = 0.08 * MASTER_VOLUME;
-const AUDIO_LOOKAHEAD_SEC = 3;
-const AUDIO_PUMP_INTERVAL_MS = 250;
 
 export function SingTrainerV2Page() {
   const { lessonId } = useParams();
@@ -111,7 +109,7 @@ export function SingTrainerV2Page() {
   const playbackRef = useRef({
     runId: 0,
     timeoutId: null,
-    pumpId: null,
+    stopPump: null,
     resolveWait: null,
     noteStops: [],
   });
@@ -273,8 +271,8 @@ export function SingTrainerV2Page() {
       globalThis.clearTimeout(playback.timeoutId);
       playback.timeoutId = null;
     }
-    globalThis.clearInterval(playback.pumpId);
-    playback.pumpId = null;
+    playback.stopPump?.();
+    playback.stopPump = null;
     if (typeof playback.resolveWait === 'function') {
       playback.resolveWait();
       playback.resolveWait = null;
@@ -401,36 +399,26 @@ export function SingTrainerV2Page() {
         }
       }
       if (melodyEnabled) {
-        for (const bar of timeline.expectedBars) {
-          if (Number.isFinite(promptNotes[bar.index]?.midi)) {
-            events.push({ atSec: bar.startSec, midi: promptNotes[bar.index].midi, durSec: bar.noteEndSec - bar.startSec, gain: SING_GUIDE_NOTE_GAIN });
-          }
-        }
+        events.push(...melodyEvents(timeline.expectedBars, promptNotes, SING_GUIDE_NOTE_GAIN));
       }
       if (chordModeEnabled && isSong && playbackMeasures?.length) {
-        for (const beat of buildBeatEvents(playbackMeasures, totalMidiShift)) {
-          const atSec = chordStartSec + beat.beatIndex * beatSeconds;
-          const durSec = beat.durationS ?? beatSeconds * NOTE_DURATION_RATIO;
-          beat.midiNotes.forEach((midi) => events.push({ atSec, midi, durSec, gain: beat.gain }));
-        }
+        events.push(...chordEvents(playbackMeasures, totalMidiShift, beatSeconds, chordStartSec));
       }
       events.sort((a, b) => a.atSec - b.atSec);
 
-      // Only hand the next few seconds to Web Audio at a time, so a whole song
-      // never has thousands of pending notes sitting in the audio graph.
       let nextEvent = 0;
-      const pumpAudio = () => {
-        const horizonSec = context.currentTime + AUDIO_LOOKAHEAD_SEC;
-        while (nextEvent < events.length && audioBaseSec + events[nextEvent].atSec <= horizonSec) {
-          const e = events[nextEvent++];
-          const stopNote = schedulePianoNote(context, midiToFrequencyHz(e.midi), audioBaseSec + e.atSec, e.durSec, e.gain);
-          if (typeof stopNote === 'function') {
-            playbackRef.current.noteStops.push(stopNote);
+      playbackRef.current.stopPump = startAudioPump(
+        context,
+        (horizonSec) => {
+          const due = [];
+          while (nextEvent < events.length && audioBaseSec + events[nextEvent].atSec <= horizonSec) {
+            const event = events[nextEvent++];
+            due.push({ ...event, atSec: audioBaseSec + event.atSec });
           }
-        }
-      };
-      pumpAudio();
-      playbackRef.current.pumpId = globalThis.setInterval(pumpAudio, AUDIO_PUMP_INTERVAL_MS);
+          return due;
+        },
+        (stopNote) => playbackRef.current.noteStops.push(stopNote),
+      );
 
       const lastExpectedBar = timeline.expectedBars.at(-1);
       const lastEndSec = lastExpectedBar ? lastExpectedBar.noteEndSec : timeline.singStartSec;
@@ -449,8 +437,8 @@ export function SingTrainerV2Page() {
         playbackRef.current.timeoutId = null;
       }
       if (playbackRef.current.runId === runId) {
-        globalThis.clearInterval(playbackRef.current.pumpId);
-        playbackRef.current.pumpId = null;
+        playbackRef.current.stopPump?.();
+        playbackRef.current.stopPump = null;
       }
       playbackRef.current.resolveWait = null;
       playbackRef.current.noteStops = [];
