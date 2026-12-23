@@ -11,9 +11,9 @@ import {
   shiftNotes,
   transposeChordMeasures,
 } from '../lib/lessonUtils';
-import { chordEvents, melodyEvents, startAudioPump } from '../lib/lessonAudio';
+import { anchorClocks, chordEvents, melodyEvents, startAudioPump } from '../lib/lessonAudio';
 import { createPassScheduler, rolesForPass } from '../lib/jamPasses';
-import { getTrainerOptionsForLesson, saveTrainerOptionsSettings, trainerOptionsStorageKey } from '../lib/trainerOptionsSettings';
+import { AUDIO_DELAY_RANGE_MS, getTrainerOptionsForLesson, loadAudioDelayMs, saveAudioDelayMs, saveTrainerOptionsSettings, trainerOptionsStorageKey } from '../lib/trainerOptionsSettings';
 import { INSTRUMENT_OPTIONS, getPianoAudioContext, loadInstrument, scheduleMetronomeClick, stopAllNotes } from '../lib/pianoSynth';
 import { TARGET_NOTE_GAIN, beatSecondsFromTempo, midiToFrequencyHz } from '../lib/musicTheory';
 
@@ -63,6 +63,8 @@ function JamPractice({ lesson, songLessons }) {
     USER_PLAYS_OPTIONS.some((option) => option.value === initialOptions.userPlays) ? initialOptions.userPlays : 'melody',
   );
   const [instrument, setInstrument] = useState(initialOptions.instrument);
+  const [audioDelayMs, setAudioDelayMs] = useState(loadAudioDelayMs);
+  useEffect(() => { saveAudioDelayMs(audioDelayMs); }, [audioDelayMs]);
 
   useEffect(() => {
     saveTrainerOptionsSettings({ selectedKey, tempoBpm, repeat, userPlays, instrument }, optionsKey);
@@ -158,8 +160,7 @@ function JamPractice({ lesson, songLessons }) {
     if (run.id !== runId) {
       return;
     }
-    const audioBaseSec = context.currentTime;
-    const wallBaseMs = performance.now();
+    const { audioBaseSec, wallBaseMs } = anchorClocks(context, audioDelayMs);
 
     const melody = melodyEvents(timeline.expectedBars, notes, TARGET_NOTE_GAIN);
     const chords = chordEvents(lesson.measures, totalMidiShift, beatSeconds, leadSec);
@@ -249,6 +250,22 @@ function JamPractice({ lesson, songLessons }) {
               max={tempoRange.max}
               value={tempoBpm}
               onChange={(event) => setTempoBpm(Number(event.target.value))}
+            />
+          </label>
+
+          <label
+            className="jam-field"
+            style={fieldStyle}
+            title="If the graph is out of step with what you hear (common on Bluetooth), raise this until the bars reach the playhead as you hear each note."
+          >
+            <span>Audio delay {audioDelayMs} ms</span>
+            <input
+              type="range"
+              min={AUDIO_DELAY_RANGE_MS.min}
+              max={AUDIO_DELAY_RANGE_MS.max}
+              step="10"
+              value={audioDelayMs}
+              onChange={(event) => setAudioDelayMs(Number(event.target.value))}
             />
           </label>
 

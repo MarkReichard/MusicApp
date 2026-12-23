@@ -12,6 +12,31 @@ import { midiToFrequencyHz } from './musicTheory';
 import { schedulePianoNote } from './pianoSynth';
 
 export const AUDIO_LOOKAHEAD_SEC = 3;
+const MAX_REPORTED_LATENCY_SEC = 1.5;
+
+/**
+ * How long after being scheduled a sound is actually heard, as reported by the
+ * browser for the current output device (0 where it isn't reported).
+ */
+export function outputLatencySec(context) {
+  const total = (Number(context.baseLatency) || 0) + (Number(context.outputLatency) || 0);
+  return Math.min(Math.max(total, 0), MAX_REPORTED_LATENCY_SEC);
+}
+
+/**
+ * The one place the audio clock and the wall clock are tied together. Audio
+ * played at audioBaseSec + t is heard at wallBaseMs + t * 1000, so a graph timed
+ * from wallBaseMs lines up with what you hear (and with when you sing along),
+ * not with when the sound was merely scheduled. That matters on Bluetooth,
+ * which can delay sound by hundreds of milliseconds.
+ *
+ * extraDelayMs is a manual correction for delay the browser doesn't report.
+ */
+export function anchorClocks(context, extraDelayMs = 0) {
+  const audioBaseSec = context.currentTime;
+  const delayMs = outputLatencySec(context) * 1000 + (Number(extraDelayMs) || 0);
+  return { audioBaseSec, wallBaseMs: performance.now() + delayMs };
+}
 const AUDIO_PUMP_INTERVAL_MS = 250;
 
 /**

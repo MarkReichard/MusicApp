@@ -1,6 +1,7 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
 import { INSTRUMENT_OPTIONS } from '../../lib/pianoSynth';
+import { AUDIO_DELAY_RANGE_MS } from '../../lib/trainerOptionsSettings';
 
 export function SingTrainingOptionsSection({
   optionsOpen,
@@ -32,6 +33,8 @@ export function SingTrainingOptionsSection({
   promptOctaveShift,
   onPromptOctaveShiftChange,
   validPromptOctaveShifts,
+  audioDelayMs,
+  onAudioDelayMsChange,
 }) {
   return (
     <>
@@ -105,6 +108,18 @@ export function SingTrainingOptionsSection({
                   <option key={opt.value} value={opt.value}>{opt.label}</option>
                 ))}
               </select>
+            </div>
+
+            <div className="row" title="If the graph is out of step with what you hear (common on Bluetooth), raise this until the bars reach the playhead as you hear each note.">
+              <span>Audio delay {audioDelayMs} ms</span>
+              <input
+                type="range"
+                min={AUDIO_DELAY_RANGE_MS.min}
+                max={AUDIO_DELAY_RANGE_MS.max}
+                step="10"
+                value={audioDelayMs}
+                onChange={(event) => onAudioDelayMsChange(Number(event.target.value))}
+              />
             </div>
 
             <div className="row">

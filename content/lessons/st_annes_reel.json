@@ -1209,8 +1209,8 @@
       "chords": [
         {
           "beat": 1,
-          "root": "D",
-          "kind": "major"
+          "root": "B",
+          "kind": "minor"
         }
       ]
     },
@@ -1866,5 +1866,5 @@
     "kind": "preloaded",
     "version": "1.0.0"
   },
-  "updatedAt": "2026-12-15T03:52:56.000Z"
+  "updatedAt": "2026-12-23T18:06:02.471Z"
 }

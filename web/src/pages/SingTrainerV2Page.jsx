@@ -4,13 +4,13 @@ import { getLessonById } from '../lib/lessons';
 import { loadPitchSettings } from '../lib/pitchSettings';
 import { loadPitchRangeSettings } from '../lib/pitchRangeSettings';
 import { recommendKeyAndOctaveForRange } from '../lib/pitchRangeRecommendation';
-import { getTrainerOptionsForLesson, hasStoredTrainerOptions, saveTrainerOptionsSettings, trainerOptionsStorageKey } from '../lib/trainerOptionsSettings';
+import { getTrainerOptionsForLesson, hasStoredTrainerOptions, loadAudioDelayMs, saveAudioDelayMs, saveTrainerOptionsSettings, trainerOptionsStorageKey } from '../lib/trainerOptionsSettings';
 import { useStablePitchTracker } from '../lib/useStablePitchTracker';
 import { SingInputGraphV2 } from '../components/trainer/SingInputGraphV2';
 import { KaraokeOverlay } from '../components/trainer/KaraokeOverlay';
 import { SingTrainingOptionsSection } from '../components/trainer/SingTrainingOptionsSection';
 import { DetectorLogDebugControls } from '../components/trainer/DetectorLogDebugControls';
-import { melodyEvents, chordEvents, startAudioPump } from '../lib/lessonAudio';
+import { anchorClocks, melodyEvents, chordEvents, startAudioPump } from '../lib/lessonAudio';
 import {
   tonicMidiFromKeyOctave,
   midiToFrequencyHz,
@@ -71,6 +71,8 @@ export function SingTrainerV2Page() {
   const [gracePeriodPercent, setGracePeriodPercent] = useState(initialOptions.gracePeriodPercent);
   const [instrument, setInstrument] = useState(initialOptions.instrument);
   const [promptOctaveShift, setPromptOctaveShift] = useState(initialOptions.promptOctaveShift ?? 0);
+  const [audioDelayMs, setAudioDelayMs] = useState(loadAudioDelayMs);
+  useEffect(() => { saveAudioDelayMs(audioDelayMs); }, [audioDelayMs]);
 
   // Save range-based defaults on first visit so they persist
   useEffect(() => {
@@ -364,11 +366,9 @@ export function SingTrainerV2Page() {
     await context.resume().catch(() => undefined);
 
     // Single shared anchor: every bar's startSec (from buildSingTimeline) is
-    // relative to this same instant. Playback uses audioBaseSec, the graph
-    // and scoring use wallBaseMs — one clock pair, read back-to-back, so
-    // they can't drift apart like two independently-walked counters could.
-    const audioBaseSec = context.currentTime;
-    const wallBaseMs = performance.now();
+    // relative to this same instant. Playback uses audioBaseSec; the graph and
+    // scoring use wallBaseMs, which already allows for the output device's delay.
+    const { audioBaseSec, wallBaseMs } = anchorClocks(context, audioDelayMs);
 
     evaluatedBarsRef.current = new Set();
     setIndex(0);
@@ -636,6 +636,8 @@ export function SingTrainerV2Page() {
             }
           }}
           validPromptOctaveShifts={validPromptOctaveShifts}
+          audioDelayMs={audioDelayMs}
+          onAudioDelayMsChange={setAudioDelayMs}
         />
 
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>

@@ -132,3 +132,21 @@ function loadTrainerOptionsSettings(storageKey = STORAGE_KEY) {
     return { ...defaultTrainerOptions };
   }
 }
+
+const AUDIO_DELAY_MIN_MS = -500;
+const AUDIO_DELAY_MAX_MS = 1000;
+
+/**
+ * Manual audio delay correction, shared by every lesson because it belongs to
+ * the listening device (e.g. Bluetooth headphones), not to a lesson.
+ */
+export function loadAudioDelayMs() {
+  const value = Number(loadTrainerOptionsSettings().audioDelayMs);
+  return Number.isFinite(value) ? Math.max(AUDIO_DELAY_MIN_MS, Math.min(AUDIO_DELAY_MAX_MS, Math.round(value))) : 0;
+}
+
+export function saveAudioDelayMs(audioDelayMs) {
+  saveTrainerOptionsSettings({ audioDelayMs });
+}
+
+export const AUDIO_DELAY_RANGE_MS = { min: AUDIO_DELAY_MIN_MS, max: AUDIO_DELAY_MAX_MS };
